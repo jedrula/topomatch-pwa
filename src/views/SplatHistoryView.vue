@@ -142,8 +142,8 @@
           <span v-if="job.metrics.psnr != null" class="metric muted" title="PSNR on this capture's OWN held-out views (higher is better). Secondary to LPIPS, and not comparable between captures — a capture covering less ground scores higher here. Use the EXAM row.">
             own {{ job.metrics.psnr.toFixed(1) }} dB
           </span>
-          <span v-if="job.metrics.registered_images != null" class="metric muted" title="SfM: registered images / submitted">
-            {{ job.metrics.registered_images }}{{ job.image_count ? '/' + job.image_count : '' }} photos
+          <span v-if="job.metrics.registered_images != null" class="metric muted" title="SfM: photos placed / photos taken (the standard recipe trains on the placed ones only, so its own count would always read n/n)">
+            {{ job.metrics.registered_images }}{{ photosTaken(job) ? '/' + photosTaken(job) : '' }} photos
           </span>
           <span v-if="(job.metrics.n_gaussians ?? job.metrics.gaussian_count) != null" class="metric muted" title="Gaussians in the splat">
             {{ ((job.metrics.n_gaussians ?? job.metrics.gaussian_count) / 1e6).toFixed(2) }}M splats
@@ -772,6 +772,9 @@ const comparedJobs = computed(() => jobs.value.filter(j => j.starred).slice(0, 8
 const vsTarget = (job) => (job.metrics && job.metrics.registered_images
   ? jobs.value.find(j => j.starred && j.job_id !== job.job_id && j.job_id)?.job_id : null);
 const starredCount = computed(() => jobs.value.filter(j => j.starred).length);
+// Photos the scan had before SfM: the pipeline's total_frames (a standard-recipe job only receives the photos SfM placed,
+// so image_count alone read 64/64 for a 112-photo scan, 2026-11-08), else the photos uploaded.
+const photosTaken = (job) => job.pipeline_stats?.total_frames || job.image_count;
 
 function seriesFor(list) {
   return list.map(j => ({
