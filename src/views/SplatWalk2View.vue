@@ -40,6 +40,8 @@
             <button class="play" @click="playing = !playing">{{ playing ? '⏸' : '▶' }}</button>
             <button @click="tourStep(1)" title="next photograph">⏭</button>
             <button v-for="r in RATES" :key="r" :class="{ on: rate === r }" @click="rate = r">{{ r }}×</button>
+            <button :class="{ on: smooth }" @click="smooth = !smooth"
+                    title="play like a video: glide through every photograph without stopping, the moves between stations included">Smooth</button>
             <span class="walk2-count">{{ videoInfo }}</span>
           </div>
           <input v-if="carpetVideo && videoReady" class="walk2-scrub" type="range" min="0"
@@ -322,6 +324,10 @@ const rate = ref(1);
 const RATES = [0.5, 1, 2, 4, 8];
 const tourIdx = ref(0);
 const tourTotal = ref(0);
+// Smooth (2026-11-29, Andrzej: "plays more like a video and transitions between each frame, including between
+// neighbouring stations"): no stop on each photograph - the camera glides along a curve through all of them, each
+// stretch timed by how far the view turns and moves, and only a jump across a good part of the scene is a cut.
+const smooth = ref(false);
 let tourSeek = () => {};
 let tourStep = () => {};
 const distInfo = ref('');
@@ -1042,6 +1048,80 @@ onMounted(async () => {
       tourTotal.value = tour.length;
     })();
 
+    // ---- smooth playback ----
+    // A curve through the poses (centripetal Catmull-Rom: no overshoot where a rover station's photographs sit on one
+    // spot and the next drive is a metre long), forwards blended the same way. A stretch takes as long as its turn at
+    // SMOOTH_DEG_S or its move at SMOOTH_SCENE_S of the scene's size per second, whichever is longer: a station's turn
+    // and the drive after it play at one steady pace. Rover stations are centimetres apart inside and a metre between,
+    // so the hold-and-glide rule above (cut past 10x the median step) cut every drive; here a cut is a jump across more
+    // than SMOOTH_CUT of the scene.
+    const SMOOTH_DEG_S = 40, SMOOTH_SCENE_S = 0.08, SMOOTH_MIN_S = 0.2, SMOOTH_CUT = 0.35;
+    const sceneSize = (() => {
+      if (!tour.length) return 1;
+      const lo = tour[0].p.clone(), hi = tour[0].p.clone();
+      for (const { p } of tour) {
+        lo.set(Math.min(lo.x, p.x), Math.min(lo.y, p.y), Math.min(lo.z, p.z));
+        hi.set(Math.max(hi.x, p.x), Math.max(hi.y, p.y), Math.max(hi.z, p.z));
+      }
+      return Math.max(lo.distance(hi), 1e-6);
+    })();
+    const nT = tour.length;
+    const nxt = (i) => (i + 1) % nT;
+    const smoothCut = tour.map((a, i) => a.p.distance(tour[nxt(i)].p) > SMOOTH_CUT * sceneSize);
+    const segDur = tour.map((a, i) => {
+      if (smoothCut[i]) return 0;
+      const b = tour[nxt(i)];
+      const deg = (Math.acos(Math.max(-1, Math.min(1, a.f.dot(b.f)))) * 180) / Math.PI;
+      return Math.max(SMOOTH_MIN_S, deg / SMOOTH_DEG_S, a.p.distance(b.p) / (SMOOTH_SCENE_S * sceneSize));
+    });
+    let smoothU = 0;       // how far along the stretch from tour[tourIdx] to the next, 0..1
+    // The four control points of stretch i: a neighbour across a cut is replaced by the end point itself, so the
+    // curve never bends toward space on the other side of a cut.
+    const ctrl = (i) => {
+      const b = i, c = nxt(i);
+      const a = smoothCut[(b - 1 + nT) % nT] ? b : (b - 1 + nT) % nT;
+      const d = smoothCut[c] ? c : nxt(c);
+      return [a, b, c, d];
+    };
+    // Centripetal Catmull-Rom (Barry-Goldman) between v1 and v2, for any {x,y,z}.
+    const cr = (v0, v1, v2, v3, u) => {
+      const k = (p, q) => Math.max(Math.sqrt(p.distance(q)), 1e-4);
+      const t1 = k(v0, v1), t2 = t1 + k(v1, v2), t3 = t2 + k(v2, v3), t = t1 + (t2 - t1) * u;
+      const lerp = (p, q, ta, tb) => {
+        const w = (t - ta) / (tb - ta);
+        return new pc.Vec3(p.x + (q.x - p.x) * w, p.y + (q.y - p.y) * w, p.z + (q.z - p.z) * w);
+      };
+      const A1 = lerp(v0, v1, 0, t1), A2 = lerp(v1, v2, t1, t2), A3 = lerp(v2, v3, t2, t3);
+      const B1 = lerp(A1, A2, 0, t2), B2 = lerp(A2, A3, t1, t3);
+      return lerp(B1, B2, t1, t2);
+    };
+    const applySmooth = () => {
+      const [a, b, c, d] = ctrl(tourIdx.value);
+      const u = smoothCut[tourIdx.value] ? 0 : smoothU;
+      const P = cr(tour[a].p, tour[b].p, tour[c].p, tour[d].p, u);
+      pos.set(P.x, P.y, P.z);
+      // Forwards: unit vectors, the same curve (uniform spacing - they all have length 1), renormalised.
+      const F = cr(tour[a].f, tour[b].f, tour[c].f, tour[d].f, u);
+      if (F.lengthSq() < 1e-8) F.copy(tour[b].f);
+      ({ yaw, pitch } = dirToAngles(F));
+      clampToCarpet();
+      applyCamera();
+      videoInfo.value = `${tourIdx.value + 1} / ${tour.length}`;
+    };
+    const advanceSmooth = (step) => {
+      if (playing.value) {
+        let t = step * rate.value;
+        for (let guard = 0; guard <= nT; guard++) {
+          const dur = segDur[tourIdx.value];
+          const left = (1 - smoothU) * dur;
+          if (dur > 0 && t < left) { smoothU += t / dur; break; }
+          t -= Math.max(left, 0);
+          tourIdx.value = nxt(tourIdx.value); smoothU = 0;
+        }
+      }
+      applySmooth();
+    };
+
     const MOVE_S = 1.0;    // glide between consecutive poses
     const HOLD_S = 0.5;    // dwell on each photograph
     let phase = 'hold';    // 'hold' on tour[tourIdx], or 'move' from it to the next
@@ -1085,6 +1165,7 @@ onMounted(async () => {
 
     const advanceVideo = (step) => {
       if (!videoReady.value || tour.length < 2) return;
+      if (smooth.value) { advanceSmooth(step); return; }
       if (playing.value) {
         phaseT += step * rate.value;
         for (;;) {
@@ -1108,8 +1189,8 @@ onMounted(async () => {
     tourSeek = (i) => {
       if (!tour.length) return;
       tourIdx.value = ((i % tour.length) + tour.length) % tour.length;
-      phase = 'hold'; phaseT = 0;
-      if (carpetVideo.value) applyTour();
+      phase = 'hold'; phaseT = 0; smoothU = 0;
+      if (carpetVideo.value) (smooth.value ? applySmooth : applyTour)();
     };
     tourStep = (d) => { playing.value = false; tourSeek(tourIdx.value + d); };
 
