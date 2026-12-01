@@ -219,6 +219,13 @@ const router = createRouter({
       component: () => import('../views/SplatWalk2View.vue'),
     },
     {
+      // Rooms joined by glowing doorways (2026-12-01): /journey?rooms=<job>,<job>,...
+      path: '/journey',
+      name: 'splat-journey',
+      meta: { fullscreen: true },
+      component: () => import('../views/SplatJourneyView.vue'),
+    },
+    {
       path: '/splat/:splatId/holds',
       name: 'splat-hold-assign',
       component: () => import('../views/SplatHoldAssignView.vue'),
