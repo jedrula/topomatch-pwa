@@ -699,6 +699,15 @@ const pagedJobs = computed(() => {
   const start = (page.value - 1) * pageSize.value;
   return listedJobs.value.slice(start, start + pageSize.value);
 });
+// Each row's thumbnail, read from IndexedDB when the row is on screen (once per job object: a reload makes new ones).
+const thumbTried = new WeakSet();
+watch(pagedJobs, (rows) => {
+  for (const job of rows) {
+    if (thumbTried.has(job)) continue;
+    thumbTried.add(job);
+    thumbGet(`splat-thumb-${job.job_id}`).then((t) => { if (t) job.thumbnail = t; }).catch(() => {});
+  }
+}, { immediate: true });
 // Where the folded row goes: page 1, before the first job that is not running (-1: no row).
 const queuedRowAt = computed(() => {
   if (!queuedFolded.value || page.value !== 1) return -1;
@@ -1313,11 +1322,8 @@ async function load() {
         thumbnail: null, // loaded async below
       };
     });
-    // Load thumbnails from IndexedDB without blocking the list render
-    jobs.value.forEach(async (job) => {
-      const thumb = await thumbGet(`splat-thumb-${job.job_id}`);
-      if (thumb) job.thumbnail = thumb;
-    });
+    // Thumbnails come from IndexedDB for the rows on screen only (watch on pagedJobs below): they are full-canvas
+    // captures (~0.5-1.5 MB data URLs each), and loading all ~560 at once made /history crawl (2026-12-01).
   } catch (err) {
     error.value = 'Failed to load history: ' + err.message;
   } finally {
