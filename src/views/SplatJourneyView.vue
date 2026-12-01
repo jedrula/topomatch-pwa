@@ -3,17 +3,22 @@
   "i walk from the big room straight to the kitchen which isnt even how it should be" - so no portals: every room's
   splat sits where it really is, by the room-links ground truth (a walkthrough video + COLMAP tied each scan's ARKit
   frame to the hallway's). The hallway is the hub; the big room, kitchen and empty room open onto it through their
-  doors. World = the hallway scan's ARKit frame, metres, +y up. All splats sort together (unified rendering), so the
-  doorways show the next room without seams.
+  doors. World = the hallway scan's ARKit frame, metres, +y up. Andrzej, later that day: "the connections between the
+  room ... maybe just do a jump from one to another". Tried: drawing only the room you are in (fade on crossing) turns
+  every doorway into a black smudge (a room's splat has nothing behind its door), so the whole flat is drawn by default
+  (all splats sorted together: through a door you see the next room) and V switches to one room at a time; N jumps to
+  the next room through a fade. Floater carving (experiments/carve_floaters.py) was tried and dropped: it tore the
+  walls' own translucent layers (holes and streaks in the hallway), as the 2026-10 journal warned.
 -->
 <template>
   <div class="journey">
     <canvas ref="canvasEl" class="journey-canvas" />
+    <div class="fade" :class="{ on: fading }" />
     <div class="hud">
       <div class="title">{{ roomLabel }}</div>
       <div v-if="status" class="status">{{ status }}</div>
       <div class="help">
-        <span v-if="!isTouch">WASD / arrows: walk · drag: look · Q/E: down/up · N: jump to the next room</span>
+        <span v-if="!isTouch">WASD / arrows: walk · drag: look · Q/E: down/up · N: next room · V: {{ showAll ? 'one room at a time' : 'whole flat' }}</span>
         <span v-else>left thumb: walk · right thumb: look</span>
       </div>
       <a v-if="current" class="walk-link" :href="`/splat/${current.src_job}/walk2`">open the {{ current.label }} in walk2</a>
@@ -34,6 +39,8 @@ const canvasEl = ref(null);
 const status = ref('');
 const roomIndex = ref(START);
 const isTouch = ref(false);
+const fading = ref(false);
+const showAll = ref(true);
 const current = computed(() => rooms[roomIndex.value]);
 const roomLabel = computed(() => `17e flat · ${current.value?.label || ''}`);
 
@@ -104,6 +111,20 @@ onMounted(async () => {
       r.entity = e;
     }
     status.value = '';
+    // only the current room is drawn (unless V: the whole flat); a change of room fades through black
+    const showRooms = () => rooms.forEach((r, k) => { if (r.entity) r.entity.enabled = showAll.value || k === roomIndex.value; });
+    showRooms();
+    let switching = false;
+    const enterRoom = (k, teleport) => {
+      if (switching || k === roomIndex.value) return;
+      switching = true; fading.value = true;
+      setTimeout(() => {
+        roomIndex.value = k;
+        if (teleport) pos = new pc.Vec3(rooms[k].centre[0], eyeY, rooms[k].centre[2]);
+        showRooms(); fading.value = false;
+        setTimeout(() => { switching = false; }, 250);
+      }, 220);
+    };
     window.__journey = { rooms, camera, get pos() { return pos; }, set yaw(v) { yaw = v; } };
 
     // input
@@ -112,11 +133,8 @@ onMounted(async () => {
       keys[ev.code] = true;
       const dk = /^Digit([1-9])$/.exec(ev.code);       // 1..4: show / hide a room (to see what each splat adds)
       if (dk && rooms[+dk[1] - 1]?.entity) { const en = rooms[+dk[1] - 1].entity; en.enabled = !en.enabled; }
-      if (ev.code === 'KeyN') {
-        const k = (roomIndex.value + 1) % rooms.length;
-        pos = new pc.Vec3(rooms[k].centre[0], eyeY, rooms[k].centre[2]);
-        roomIndex.value = k;
-      }
+      if (ev.code === 'KeyN') enterRoom((roomIndex.value + 1) % rooms.length, true);
+      if (ev.code === 'KeyV') { showAll.value = !showAll.value; showRooms(); }
     };
     const ku = (ev) => { keys[ev.code] = false; };
     window.addEventListener('keydown', kd); window.addEventListener('keyup', ku);
@@ -165,7 +183,7 @@ onMounted(async () => {
       camera.setPosition(pos);
       camera.setEulerAngles(pitch, yaw, 0);
       sinceRoomCheck += dt;
-      if (sinceRoomCheck > 0.25) { sinceRoomCheck = 0; roomIndex.value = nearestRoom(pos.x, pos.z); }
+      if (sinceRoomCheck > 0.15) { sinceRoomCheck = 0; const k = nearestRoom(pos.x, pos.z); if (k !== roomIndex.value) enterRoom(k, false); }
     });
   } catch (err) {
     status.value = `Failed: ${err.message}`;
@@ -182,6 +200,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .journey { position: fixed; inset: 0; background: #0d0d12; }
 .journey-canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+.fade { position: absolute; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.2s ease; }
+.fade.on { opacity: 1; }
 .hud { position: absolute; top: 12px; left: 12px; right: 12px; color: #e8f6ff; font: 14px/1.4 system-ui, sans-serif;
   pointer-events: none; text-shadow: 0 1px 3px #000; }
 .title { font-weight: 600; font-size: 16px; }
