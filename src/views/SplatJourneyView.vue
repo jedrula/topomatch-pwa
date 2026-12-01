@@ -27,7 +27,7 @@ import { ref, onMounted, onBeforeUnmount, computed } from 'vue';
 import { useRoute } from 'vue-router';
 import { getGateway } from '../config/gateway.js';
 
-const DEFAULT_ROOMS = ['9a78a1aa', '2aece2cc', 'f7d9a1b3', 'e430bdc1'];
+const DEFAULT_ROOMS = ['9f73d5f2', '6373f779', '75a792cd', '64856193'];   // the four 17e rooms of 2026-11-30, 30k finals
 const SPACING = 200;           // metres between room origins: no room ever sees another one directly
 const EYE = 1.45;              // metres above the floor at a room's start
 const PORTAL_AHEAD = 1.6;      // doorway distance ahead of the start
