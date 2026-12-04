@@ -1,4 +1,4 @@
-import { getFirestore } from "firebase-admin/firestore";
+import { FieldValue, getFirestore } from "firebase-admin/firestore";
 import { getStorage, getDownloadURL } from "firebase-admin/storage";
 import { defineSecret } from "firebase-functions/params";
 import * as logger from "firebase-functions/logger";
@@ -12,6 +12,9 @@ import * as logger from "firebase-functions/logger";
  *
  * The box address comes from the location (splatGatewayUrl, admin-written), never from the ascent: the request
  * carries the shared secret. Idempotent: a repeated event for the same object generation posts nothing.
+ *
+ * A video the box will not take is said on the ascent, place3d.error {message, at} (2026-12-05: one refused with a
+ * 404 sat on "Starting..." in the app for good, only this log knew why); the app's placement card shows it.
  */
 export const placeVideoSecret = defineSecret("PLACE_VIDEO_SECRET");
 
@@ -38,6 +41,10 @@ export async function requestPlacement(filePath: string, event: any): Promise<vo
       return;
     }
 
+    // the app's card reads this: why the video is not on its way to the 3D view
+    const refuse = (message: string) =>
+      ascentRef.update({ "place3d.error": { message, at: new Date() } }).catch(() => {});
+
     const location = (await db.collection("locations").doc(String(ascent.locationId)).get()).data();
     const gateway: unknown = location?.splatGatewayUrl;
     // the routesetting's list holding this scan: its other scans are tried too (a gym scanned in parts, 2026-10-21)
@@ -45,6 +52,7 @@ export async function requestPlacement(filePath: string, event: any): Promise<vo
     const also = (lists.find((l) => l.includes(jobId)) ?? []).filter((j) => j !== jobId);
     if (typeof gateway !== "string" || !lists.some((l) => l.includes(jobId))) {
       logger.warn(`place3d: ${ascentId} - job ${jobId} is not a scan of location ${ascent.locationId}`);
+      await refuse("This gym's 3D scan changed while the video was uploading - it was not placed.");
       return;
     }
 
@@ -60,15 +68,33 @@ export async function requestPlacement(filePath: string, event: any): Promise<vo
         if (r.ok) break;
         // a 4xx is the request's fault (no 3D view, a bad id): asking again does not help
         if (r.status < 500 || attempt >= RETRY_WAITS_MS.length) {
-          logger.error(`place3d: ${ascentId} -> box said ${r.status}: ${(await r.text()).slice(0, 300)}`);
+          const text = (await r.text()).slice(0, 300);
+          logger.error(`place3d: ${ascentId} -> box said ${r.status}: ${text}`);
+          let detail = "";
+          try {
+            const d = JSON.parse(text)?.detail;
+            if (typeof d === "string") detail = d;
+          } catch {
+            /* not JSON */
+          }
+          await refuse(r.status < 500 && detail ?
+            `The 3D server didn't take this video: ${detail}.` :
+            "The 3D server didn't take this video - we will look into it.");
           return;
         }
       } catch (err) {
-        if (attempt >= RETRY_WAITS_MS.length) throw err;
+        if (attempt >= RETRY_WAITS_MS.length) {
+          await refuse("The 3D server didn't answer - we will look into it.");
+          throw err;
+        }
       }
       await new Promise((res) => setTimeout(res, RETRY_WAITS_MS[attempt]));
     }
-    await ascentRef.update({ "place3d.postedGeneration": generation, "place3d.postedAt": new Date() });
+    await ascentRef.update({
+      "place3d.postedGeneration": generation,
+      "place3d.postedAt": new Date(),
+      "place3d.error": FieldValue.delete(), // a retry that got through
+    });
     logger.info(`place3d: ${ascentId} posted to ${jobId}`);
   } catch (err) {
     // never fail the rest of the upload's handling (transcoding) over the 3D placement
